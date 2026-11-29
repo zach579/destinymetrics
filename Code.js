@@ -1554,6 +1554,13 @@ function syncFirstTimeBackfill_(weekCount, offsetWeeks) {
   return { rows: rows.length };
 }
 
+/** Run manually to backfill 12 weeks of kids/youth first-time counts. */
+function backfillFirstTime12() {
+  var r = syncFirstTimeBackfill_(12);
+  Logger.log('First-time backfill (12 weeks): ' + JSON.stringify(r));
+  return r;
+}
+
 /** Insert newly-seen adults into ft_adults_seen (ignores people already there). */
 function ftAdultsSeenInsert_(token, people) {
   for (var i = 0; i < people.length; i += 200) {
