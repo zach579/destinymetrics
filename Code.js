@@ -882,6 +882,28 @@ function syncBackup() {
  * Both include the previous week's attendance for comparison and flag missing rows.
  */
 
+/** Open follow-up counts by source for the metrics emails. Counts are "open
+ *  now" (Ready or Snoozed), across all weeks, with the over-7-days share.
+ *  Read-only; callers must treat a failure as non-fatal so the email still
+ *  goes out. */
+function nextStepsOpenCounts_(token) {
+  var res = UrlFetchApp.fetch(SUPABASE_URL +
+    '/rest/v1/next_steps_people?select=source,status,occurred_at&status=in.(ready,snoozed)&limit=5000', {
+    headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token },
+    muteHttpExceptions: true
+  });
+  if (res.getResponseCode() >= 300) throw new Error('Next Steps read failed: ' + res.getContentText().slice(0, 200));
+  var rows = JSON.parse(res.getContentText() || '[]');
+  var out = {};
+  var weekAgo = Date.now() - 7 * 86400000;
+  rows.forEach(function (r) {
+    var o = out[r.source] || (out[r.source] = { open: 0, overdue: 0 });
+    o.open++;
+    if (new Date(r.occurred_at).getTime() < weekAgo) o.overdue++;
+  });
+  return out;
+}
+
 function sendSundayMetricsEmail() {
   sendMetricsReport_('Sunday', function(campusName, serviceLabel) {
     var configured = SERVICE_MAP[campusName] || {};
@@ -974,6 +996,30 @@ function sendMetricsReport_(reportName, includeService) {
   }, {sanctuary:0, kids:0, previousSanctuary:0, previousKids:0,
       attendance:0, previousAttendance:0, volunteers:0, salvations:0, baptisms:0, missing:0});
 
+  var followup = null;
+  try { followup = nextStepsOpenCounts_(token); } catch (e) { Logger.log('Follow-up counts unavailable for email: ' + e); }
+  var followupText = '';
+  var followupHtml = '';
+  if (followup) {
+    var fuLabels = { decision: 'Decisions', new_here: 'New Here', baptism_interest: 'Baptism interest', post_baptism: 'Post-baptism', dk_first_time: 'DK first-time guests' };
+    var fuParts = [];
+    var fuHtmlParts = [];
+    ['decision', 'new_here', 'baptism_interest', 'post_baptism', 'dk_first_time'].forEach(function (k) {
+      var o = followup[k];
+      if (o && o.open) {
+        fuParts.push(fuLabels[k] + ' ' + o.open + (o.overdue ? ' (' + o.overdue + ' over 7 days)' : ''));
+        fuHtmlParts.push('<b>' + reportEscape_(fuLabels[k]) + ' ' + o.open + '</b>' + (o.overdue ? ' <span style="color:#be123c">(' + o.overdue + ' over 7 days)</span>' : ''));
+      }
+    });
+    if (fuParts.length) {
+      followupText = 'Needs follow-up (open now): ' + fuParts.join(' · ') + '\n';
+      followupHtml = '<p style="margin:12px 0 0"><b>Needs follow-up (open now):</b> ' + fuHtmlParts.join(' &nbsp;·&nbsp; ') + '</p>';
+    } else {
+      followupText = 'Needs follow-up (open now): all caught up\n';
+      followupHtml = '<p style="margin:12px 0 0"><b>Needs follow-up (open now):</b> all caught up</p>';
+    }
+  }
+
   var recipients = reportRecipients_();
   if (!recipients || !recipients.trim()) {
     throw new Error('Missing Script Property ' + REPORT_RECIPIENTS_PROPERTY + '. Add one or more comma-separated email addresses.');
@@ -1001,7 +1047,7 @@ function sendMetricsReport_(reportName, includeService) {
     'Volunteers: ' + totals.volunteers + '\n' +
     'Salvations: ' + totals.salvations + '\n' +
     'Baptisms: ' + totals.baptisms + '\n' +
-    'Status: ' + missingText + '\n\n' + textRows;
+    'Status: ' + missingText + '\n' + followupText + '\n' + textRows;
 
   var htmlRows = rows.map(function(row) {
     var background = row.missing ? ' style="background:#fff1f2"' : '';
@@ -1024,7 +1070,7 @@ function sendMetricsReport_(reportName, includeService) {
       '<b>' + totals.sanctuary + ' sanctuary</b> (' + reportEscape_(sanctuaryComparison) + ') &nbsp;·&nbsp; ' +
       '<b>' + totals.kids + ' kids</b> (' + reportEscape_(kidsComparison) + ')<br>' +
       totals.volunteers + ' volunteers &nbsp;·&nbsp; ' + totals.salvations + ' salvations &nbsp;·&nbsp; ' + totals.baptisms + ' baptisms<br>' +
-      '<span style="color:' + (totals.missing ? '#be123c' : '#047857') + '">' + reportEscape_(missingText) + '</span></div>' +
+      '<span style="color:' + (totals.missing ? '#be123c' : '#047857') + '">' + reportEscape_(missingText) + '</span></div>' + followupHtml +
     '<table style="width:100%;border-collapse:collapse;font-size:14px">' +
       '<thead><tr style="background:#f8fafc"><th style="padding:8px;text-align:left">Campus / service</th><th>Sanctuary</th><th>Kids</th><th>Total</th><th>vs prior week</th><th>Volunteers</th><th>Salvations</th><th>Baptisms</th></tr></thead>' +
       '<tbody>' + htmlRows + '</tbody></table>' +
@@ -1110,6 +1156,14 @@ function sbFetchAll_(table, token) {
  */
 const NEXT_STEPS_DECISION_WORKFLOWS = { 'Columbia': '436515', 'Lewisburg': '426876', 'Shelbyville': '665330' };
 const NEXT_STEPS_BAPTISM_WORKFLOWS  = { 'Columbia': '436544', 'Lewisburg': '426873', 'Shelbyville': '665323' };
+// Follow-up queues added Nov 29, 2026 (see the migration
+// 20261129000000_next_steps_sources.sql, which must be applied first):
+// New Here, DK First Time Guest (Columbia only — no DL/DS equivalent found),
+// Post Baptism Communications (Columbia only; the older unprefixed 538585
+// workflow is also Columbia and is pulled by a separate call below).
+const NEXT_STEPS_NEW_HERE_WORKFLOWS = { 'Columbia': '436551', 'Lewisburg': '426872', 'Shelbyville': '665321' };
+const NEXT_STEPS_DK_FIRST_TIME_WORKFLOWS = { 'Columbia': '722125' };
+const NEXT_STEPS_POST_BAPTISM_WORKFLOWS = { 'Columbia': '671625' };
 const NEXT_STEPS_BAPTISM_SIGNUP = '2234946';
 const PCO_API_ROOT_ = 'https://api.planningcenteronline.com';
 const NEXT_STEPS_ALERT_PROPERTY = 'NEXT_STEPS_LAST_ALERT';
@@ -1121,6 +1175,8 @@ function syncNextSteps() {
     Logger.log('Next steps synced: ' + result.rows + ' rows (' + result.summary + ')');
     try { ensureGrowthTrackStep3Trigger_(); } catch (e3) { Logger.log('GT Step3 trigger ensure: ' + e3); }
     try { ensureThursdayReportTrigger_(); } catch (e4) { Logger.log('Thursday report trigger ensure: ' + e4); }
+    try { var gt = syncGTContact_(); Logger.log('GT contact sync: ' + gt.patched + ' patched, ' + gt.needed + ' needed'); } catch (e5) { Logger.log('GT contact sync failed (non-fatal): ' + e5); }
+    try { var ft = syncFirstTime_(); Logger.log('First-time sync: ' + JSON.stringify(ft)); } catch (e6) { Logger.log('First-time sync failed (non-fatal): ' + e6); }
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
     try { nextStepsReport_(false, null, msg, null); } catch (e2) { Logger.log('Could not record failure: ' + e2); }
@@ -1137,6 +1193,10 @@ function syncNextSteps_() {
     .forEach(function (c) { campusId[c.name] = c.id; });
   const rows = [];
   const counts = { decision: 0, baptism_interest: 0, baptism_reg: 0 };
+  // New queues: kept apart from `counts` on purpose — the zero-record guard
+  // below throws for the original three sources only, and a new queue can
+  // legitimately sit at zero.
+  const followupCounts = { new_here: 0, dk_first_time: 0, post_baptism: 0 };
 
   const pullWorkflows = function (map, source) {
     Object.keys(map).forEach(function (campus) {
@@ -1151,12 +1211,16 @@ function syncNextSteps_() {
           status: a.stage || 'ready', completed_at: a.completed_at || null, pco_updated_at: a.updated_at || null,
           pco_url: pid ? 'https://people.planningcenteronline.com/people/AC' + pid : null
         });
-        counts[source]++;
+        if (source in counts) counts[source]++; else followupCounts[source]++;
       });
     });
   };
   pullWorkflows(NEXT_STEPS_DECISION_WORKFLOWS, 'decision');
   pullWorkflows(NEXT_STEPS_BAPTISM_WORKFLOWS, 'baptism_interest');
+  pullWorkflows(NEXT_STEPS_NEW_HERE_WORKFLOWS, 'new_here');
+  pullWorkflows(NEXT_STEPS_DK_FIRST_TIME_WORKFLOWS, 'dk_first_time');
+  pullWorkflows(NEXT_STEPS_POST_BAPTISM_WORKFLOWS, 'post_baptism');
+  pullWorkflows({ 'Columbia': '538585' }, 'post_baptism');  // older unprefixed Post-Baptism workflow, also Columbia
 
   nextStepsPages_(PCO_API_ROOT_ + '/registrations/v2/signups/' + NEXT_STEPS_BAPTISM_SIGNUP +
       '/attendees?include=person,selection_type&per_page=100', function (att, inc) {
@@ -1188,7 +1252,7 @@ function syncNextSteps_() {
   }
 
   // Date of the next Baptism Sunday, so the app can label the upcoming event. Never fatal.
-  const meta = { counts: counts };
+  const meta = { counts: counts, followup: followupCounts };
   try {
     const signup = pcoGet_(PCO_API_ROOT_ + '/registrations/v2/signups/' + NEXT_STEPS_BAPTISM_SIGNUP + '?include=next_signup_time');
     const t = (signup.included || []).filter(function (x) { return x.type === 'SignupTime'; })[0];
@@ -1199,7 +1263,8 @@ function syncNextSteps_() {
   Object.keys(counts).forEach(function (k) { if (!counts[k]) throw new Error('Planning Center returned 0 records for ' + k + ' - check that the workflow/signup still exists'); });
 
   return { rows: rows.length, meta: meta,
-    summary: counts.decision + ' decisions, ' + counts.baptism_interest + ' baptism interest, ' + counts.baptism_reg + ' baptism registrations' };
+    summary: counts.decision + ' decisions, ' + counts.baptism_interest + ' baptism interest, ' + counts.baptism_reg + ' baptism registrations, ' +
+      followupCounts.new_here + ' new here, ' + followupCounts.dk_first_time + ' DK first-time, ' + followupCounts.post_baptism + ' post-baptism' };
 }
 
 /** Records the result of a run in Supabase (sync_status) so the app can show "last synced". */
@@ -1253,6 +1318,354 @@ function installNextStepsTrigger() {
     if (t.getHandlerFunction() === 'syncNextSteps') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('syncNextSteps').timeBased().everyHours(1).create();
+}
+
+/* ================= GROWTH TRACK WHO-TO-CONTACT (server-side) =================
+ * Ports the dashboard's gtContactDerive() (index.html) so the "Who to contact"
+ * flags stay fresh even when nobody opens the dashboard. Runs hourly inside
+ * syncNextSteps(); the dashboard's own syncGTContact() stays as a backup and
+ * is idempotent with this one. Step dates: Step 1 = 1st Sunday of the month,
+ * Step 2 = 2nd, Step 3 = 3rd. Never throws from the hourly hook (callers log
+ * and continue).
+ */
+function gtContactDate_(s) {
+  if (!s) return null;
+  var p = String(s).slice(0, 10).split('-');
+  if (p.length !== 3) return null;
+  var d = new Date(+p[0], +p[1] - 1, +p[2], 12, 0, 0);
+  return isNaN(d) ? null : d;
+}
+function gtContactISO_(d) {
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+}
+function gtContactAddDays_(d, n) {
+  var x = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0);
+  x.setDate(x.getDate() + n);
+  return x;
+}
+function gtContactNthSunday_(y, m, n) {
+  var d = new Date(y, m, 1, 12, 0, 0);
+  d.setDate(1 + ((7 - d.getDay()) % 7) + (n - 1) * 7);
+  return d;
+}
+function gtContactNextSunday_(from) {
+  var d = new Date(from.getFullYear(), from.getMonth(), from.getDate(), 12, 0, 0);
+  d.setDate(d.getDate() + ((7 - d.getDay()) % 7));
+  return d;
+}
+function gtContactNextClass_(n, from) {
+  var c = gtContactNthSunday_(from.getFullYear(), from.getMonth(), n);
+  if (c < from) c = gtContactNthSunday_(from.getFullYear(), from.getMonth() + 1, n);
+  return c;
+}
+function gtContactDerive_(r, today) {
+  var t0 = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0);
+  var end = gtContactNextSunday_(today);
+  var s1 = gtContactDate_(r.step1_date), s2 = gtContactDate_(r.step2_date), s3 = gtContactDate_(r.step3_date);
+  var pref = String(r.team_preference || '').trim();
+  var missingNums = [];
+  if (!s1) missingNums.push(1);
+  if (!s2) missingNums.push(2);
+  if (!s3) missingNums.push(3);
+  var reason = null, due = null;
+  if (missingNums.length) {
+    if (missingNums.length === 3) {
+      var st = gtContactDate_(r.start_date);
+      if (!st || st < gtContactAddDays_(t0, -90)) return null;
+    }
+    reason = 'Missing ' + missingNums.map(function (n) { return 'Step ' + n; }).join(', ');
+    due = missingNums.map(function (n) { return gtContactNextClass_(n, t0); })
+      .reduce(function (a, b) { return a < b ? a : b; });
+  } else if (!pref) {
+    reason = 'Needs team pick';
+    due = gtContactAddDays_(s3, 7);
+  } else {
+    return null;
+  }
+  if (due > end) return null;
+  return { reason: reason, due: gtContactISO_(due) };
+}
+function syncGTContact_() {
+  var token = sbSignIn_();
+  var rows = sbFetchAll_('growth_track_people', token);
+  var today = new Date();
+  var patched = 0, needed = 0;
+  rows.forEach(function (r) {
+    if (r.contact_status === 'dismissed') return;
+    var d = gtContactDerive_(r, today);
+    if (r.contact_status === 'contacted' && (!d || d.reason === r.contact_reason)) return;
+    if (!d) {
+      if (r.contact_status === 'needed') {
+        bgSb_('patch', '/rest/v1/growth_track_people?id=eq.' + r.id, token,
+          { contact_status: null, contact_reason: null, contact_due_date: null });
+        patched++;
+      }
+      return;
+    }
+    if (r.contact_status === 'needed' && r.contact_reason === d.reason && r.contact_due_date === d.due) {
+      needed++;
+      return;
+    }
+    bgSb_('patch', '/rest/v1/growth_track_people?id=eq.' + r.id, token,
+      { contact_status: 'needed', contact_reason: d.reason, contact_due_date: d.due });
+    patched++;
+    needed++;
+  });
+  return { scanned: rows.length, patched: patched, needed: needed };
+}
+/** Run manually to refresh Who-to-contact flags on demand. */
+function syncGTContact() {
+  var r = syncGTContact_();
+  Logger.log('GT contact sync: ' + JSON.stringify(r));
+  return r;
+}
+
+/* ================= FIRST-TIME GUESTS =================
+ * Counts first-time guests per week into public.first_time_counts, shown in
+ * the dashboard's Next Steps section. Sources, verified Nov 29, 2026:
+ *  - Kids (Sunday services) and youth (Wednesday): PCO check-ins with
+ *    one_time_guest = true, per event time in PCO_EVENT_MAP. Note the
+ *    Check-ins API ignores where[one_time_guest]=true, so this counts the
+ *    flag client-side over the fetched check-ins.
+ *  - Adults: each person's FIRST DC Digital Connect Card submission ever
+ *    (form 605667; Zach confirmed Nov 29, 2026 that adult first-timers come
+ *    from the DC connect card). The form has no "Are you new here?"
+ *    question, so first submission is the signal. PCO ignores
+ *    where[person_id] filters, so "first ever" is tracked in the
+ *    ft_adults_seen table: the hourly job checks recent submissions against
+ *    it, and the first run (empty table) does a full backfill pass instead.
+ * Runs hourly inside syncNextSteps() (current week only). Run
+ * syncFirstTimeBackfill_(weeks) manually for history.
+ */
+function ftUpsert_(rows, token) {
+  var groups = {};
+  rows.forEach(function (r) {
+    var k = Object.keys(r).sort().join(',');
+    (groups[k] = groups[k] || []).push(r);
+  });
+  Object.keys(groups).forEach(function (k) {
+    var res = UrlFetchApp.fetch(SUPABASE_URL + '/rest/v1/first_time_counts?on_conflict=week,campus_id,service_label', {
+      method: 'post', contentType: 'application/json',
+      headers: {
+        apikey: ANON_KEY, Authorization: 'Bearer ' + token,
+        Prefer: 'resolution=merge-duplicates,return=minimal'
+      },
+      payload: JSON.stringify(groups[k]),
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() >= 300) throw new Error('First-time upsert failed: ' + res.getContentText());
+  });
+}
+/** First-time (one_time_guest) check-ins for one PCO event time. */
+function ftGuestCount_(eventTimeId) {
+  var all = pcoGetAll_('/check-ins/v2/event_times/' + eventTimeId + '/check_ins?filter=attendee&per_page=100');
+  var n = 0;
+  all.forEach(function (c) { if (c.attributes && c.attributes.one_time_guest) n++; });
+  return n;
+}
+/** The most recent event time for a PCO_EVENT_MAP entry (same rules as syncPCONow_). */
+function ftFindEventTime_(m) {
+  var times = pcoCurrentEventTimes_(m.eventId);
+  var candidates = times.filter(function (t) {
+    var starts = new Date(t.attributes.starts_at);
+    return starts <= new Date() && starts.getDay() === m.day;
+  });
+  var et = candidates.filter(function (t) {
+    return hhmm_(new Date(t.attributes.starts_at)) === m.startsAt;
+  })[0];
+  if (!et && soloMapping_(m)) {
+    et = candidates.sort(function (a, b) {
+      return new Date(b.attributes.starts_at) - new Date(a.attributes.starts_at);
+    })[0];
+  }
+  return et || null;
+}
+function syncFirstTime_() {
+  var token = sbSignIn_();
+  var campusId = {};
+  sbFetchAll_('campuses', token).forEach(function (c) { campusId[c.name] = c.id; });
+  var services = sbServices_(token);
+  var rows = [];
+  var counts = { kids: 0, youth: 0 };
+  PCO_EVENT_MAP.forEach(function (m) {
+    var sid = services[m.campus + '|' + m.service];
+    if (!sid) { Logger.log('First-time: no service in app for ' + m.campus + ' ' + m.service); return; }
+    var et = ftFindEventTime_(m);
+    if (!et) { Logger.log('First-time: no event time for ' + m.campus + ' ' + m.service); return; }
+    var week = sundayISO_(new Date(et.attributes.starts_at));
+    var guests = ftGuestCount_(et.id);
+    var row = { week: week, campus_id: campusId[m.campus], service_label: m.service,
+      updated_at: new Date().toISOString() };
+    if (m.day === 3) { row.youth = guests; counts.youth += guests; }
+    else { row.kids = guests; counts.kids += guests; }
+    rows.push(row);
+  });
+  if (rows.length) ftUpsert_(rows, token);
+  var adults = syncFirstTimeAdults_(token, campusId);
+  Logger.log('First-time sync: ' + rows.length + ' rows, ' + counts.kids + ' kids, ' + counts.youth + ' youth, ' + (adults.newPersons || 0) + ' new adult first-timers.');
+  return { rows: rows.length, kids: counts.kids, youth: counts.youth, adultsNew: adults.newPersons || 0 };
+}
+/** Run manually to backfill first-time counts for the past weekCount weeks. */
+function syncFirstTimeBackfill_(weekCount, offsetWeeks) {
+  var token = sbSignIn_();
+  var campusId = {};
+  sbFetchAll_('campuses', token).forEach(function (c) { campusId[c.name] = c.id; });
+  var services = sbServices_(token);
+  var newestWeekDate = new Date(sundayISO_(new Date()) + 'T12:00:00');
+  newestWeekDate.setDate(newestWeekDate.getDate() - (Number(offsetWeeks || 0) * 7));
+  var newestWeek = sundayISO_(newestWeekDate);
+  var oldestWeekDate = new Date(newestWeek + 'T12:00:00');
+  oldestWeekDate.setDate(oldestWeekDate.getDate() - ((weekCount - 1) * 7));
+  var rangeStart = new Date(sundayISO_(oldestWeekDate) + 'T00:00:00');
+  var rangeEnd = new Date(newestWeek + 'T00:00:00');
+  rangeEnd.setDate(rangeEnd.getDate() + 7);
+  var rowByKey = {};
+  PCO_EVENT_MAP.forEach(function (m) {
+    var sid = services[m.campus + '|' + m.service];
+    if (!sid) throw new Error('CampusMetrics service missing: ' + m.campus + ' ' + m.service);
+    var flexible = soloMapping_(m);
+    pcoHistoricalEventTimes_(m.eventId).filter(function (eventTime) {
+      var starts = new Date(eventTime.attributes.starts_at);
+      return !isNaN(starts) && starts <= new Date() &&
+        starts >= rangeStart && starts < rangeEnd &&
+        starts.getDay() === m.day &&
+        (flexible || hhmm_(starts) === m.startsAt);
+    }).sort(function (a, b) {
+      var aExact = hhmm_(new Date(a.attributes.starts_at)) === m.startsAt ? 0 : 1;
+      var bExact = hhmm_(new Date(b.attributes.starts_at)) === m.startsAt ? 0 : 1;
+      return (aExact - bExact) ||
+        (new Date(b.attributes.starts_at) - new Date(a.attributes.starts_at));
+    }).forEach(function (eventTime) {
+      var starts = new Date(eventTime.attributes.starts_at);
+      var week = sundayISO_(starts);
+      var key = week + '|' + sid;
+      if (rowByKey[key]) return;
+      var row = { week: week, campus_id: campusId[m.campus], service_label: m.service,
+        updated_at: new Date().toISOString() };
+      var guests = ftGuestCount_(eventTime.id);
+      if (m.day === 3) row.youth = guests; else row.kids = guests;
+      rowByKey[key] = row;
+      Logger.log('First-time backfill ' + week + ' ' + m.campus + ' ' + m.service + ': ' + guests + ' first-timers');
+    });
+  });
+  var rows = Object.keys(rowByKey).map(function (key) { return rowByKey[key]; });
+  if (rows.length) ftUpsert_(rows, token);
+  Logger.log('First-time backfill weeks ' + sundayISO_(oldestWeekDate) + ' through ' + newestWeek + ': ' + rows.length + ' rows.');
+  return { rows: rows.length };
+}
+
+/** Insert newly-seen adults into ft_adults_seen (ignores people already there). */
+function ftAdultsSeenInsert_(token, people) {
+  for (var i = 0; i < people.length; i += 200) {
+    var res = UrlFetchApp.fetch(SUPABASE_URL + '/rest/v1/ft_adults_seen?on_conflict=pco_person_id', {
+      method: 'post', contentType: 'application/json',
+      headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token,
+        Prefer: 'resolution=ignore-duplicates,return=minimal' },
+      payload: JSON.stringify(people.slice(i, i + 200)),
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() >= 300) throw new Error('ft_adults_seen upsert failed: ' + res.getContentText());
+  }
+}
+/** Add new first-timers onto the stored Adults rows for their weeks. */
+function ftAdultsCountUpsert_(token, campusId, weekCounts) {
+  Object.keys(weekCounts).forEach(function (week) {
+    var existing = JSON.parse(UrlFetchApp.fetch(SUPABASE_URL + '/rest/v1/first_time_counts?select=adults&week=eq.' + week +
+      '&campus_id=eq.' + campusId + '&service_label=eq.Adults', {
+      headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+    }).getContentText() || '[]');
+    var adults = (existing[0] && existing[0].adults || 0) + weekCounts[week];
+    ftUpsert_([{ week: week, campus_id: campusId, service_label: 'Adults',
+      adults: adults, updated_at: new Date().toISOString() }], token);
+  });
+}
+/** Hourly: people whose first DC connect card submission is in the last 60 days. */
+function syncFirstTimeAdults_(token, campusId) {
+  var columbiaId = campusId['Columbia'];
+  if (!columbiaId) return { newPersons: 0 };
+  // First run ever (seen table empty): do the full backfill instead, so
+  // nobody whose first card predates the recent window is missed.
+  var probe = JSON.parse(UrlFetchApp.fetch(SUPABASE_URL + '/rest/v1/ft_adults_seen?select=pco_person_id&limit=1', {
+    headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+  }).getContentText() || '[]');
+  if (!probe.length) return syncFirstTimeAdultsBackfill_(token, columbiaId);
+  var cutoff = new Date(Date.now() - 60 * 86400000);
+  var seen = {}, people = [], pages = 0;
+  var next = '/people/v2/forms/605667/form_submissions?per_page=100&order=-created_at';
+  while (next && pages++ < 10) {
+    var d = pcoGet_(next);
+    var stop = false;
+    (d.data || []).forEach(function (s) {
+      var created = new Date(s.attributes.created_at);
+      if (created < cutoff) { stop = true; return; }
+      var pid = s.relationships && s.relationships.person && s.relationships.person.data && s.relationships.person.data.id;
+      if (pid && !seen[pid]) { seen[pid] = true; people.push({ pid: String(pid), created: created }); }
+    });
+    if (stop) break;
+    next = d.links && d.links.next ? d.links.next : null;
+  }
+  if (!people.length) return { newPersons: 0 };
+  var ids = people.map(function (p) { return p.pid; });
+  var known = {};
+  for (var i = 0; i < ids.length; i += 100) {
+    var rows = JSON.parse(UrlFetchApp.fetch(SUPABASE_URL + '/rest/v1/ft_adults_seen?select=pco_person_id&pco_person_id=in.(' +
+      ids.slice(i, i + 100).join(',') + ')', {
+      headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+    }).getContentText() || '[]');
+    rows.forEach(function (r) { known[r.pco_person_id] = true; });
+  }
+  var fresh = people.filter(function (p) { return !known[p.pid]; });
+  if (!fresh.length) return { newPersons: 0 };
+  var weekCounts = {};
+  var inserts = fresh.map(function (p) {
+    var week = sundayISO_(p.created);
+    weekCounts[week] = (weekCounts[week] || 0) + 1;
+    return { pco_person_id: p.pid, first_week: week, campus_id: columbiaId };
+  });
+  ftAdultsSeenInsert_(token, inserts);
+  ftAdultsCountUpsert_(token, columbiaId, weekCounts);
+  return { newPersons: fresh.length, weeks: Object.keys(weekCounts).length };
+}
+/** Full pass over every DC connect card submission ever; first per person wins. */
+function syncFirstTimeAdultsBackfill_(token, columbiaId) {
+  var firstSeen = {}, pages = 0;
+  var next = '/people/v2/forms/605667/form_submissions?per_page=100&order=created_at';
+  while (next && pages++ < 50) {
+    var d = pcoGet_(next);
+    (d.data || []).forEach(function (s) {
+      var pid = s.relationships && s.relationships.person && s.relationships.person.data && s.relationships.person.data.id;
+      if (!pid || firstSeen[pid]) return;
+      firstSeen[pid] = sundayISO_(new Date(s.attributes.created_at));
+    });
+    next = d.links && d.links.next ? d.links.next : null;
+  }
+  var people = Object.keys(firstSeen);
+  var inserts = people.map(function (pid) {
+    return { pco_person_id: pid, first_week: firstSeen[pid], campus_id: columbiaId };
+  });
+  if (inserts.length) ftAdultsSeenInsert_(token, inserts);
+  var weekCounts = {};
+  people.forEach(function (pid) {
+    var w = firstSeen[pid];
+    weekCounts[w] = (weekCounts[w] || 0) + 1;
+  });
+  // Backfill writes absolute counts, not increments.
+  var rows = Object.keys(weekCounts).map(function (week) {
+    return { week: week, campus_id: columbiaId, service_label: 'Adults',
+      adults: weekCounts[week], updated_at: new Date().toISOString() };
+  });
+  if (rows.length) ftUpsert_(rows, token);
+  Logger.log('First-time adults backfill: ' + people.length + ' people, ' + rows.length + ' weeks.');
+  return { newPersons: people.length, weeks: rows.length };
+}
+/** Run manually to redo the adult first-timer backfill. */
+function syncFirstTimeAdultsBackfill() {
+  var token = sbSignIn_();
+  var campusId = {};
+  sbFetchAll_('campuses', token).forEach(function (c) { campusId[c.name] = c.id; });
+  var r = syncFirstTimeAdultsBackfill_(token, campusId['Columbia']);
+  Logger.log('First-time adults backfill: ' + JSON.stringify(r));
+  return r;
 }
 
 /* ================= BACKGROUND CHECK HEADS-UP EMAIL (web app) =================

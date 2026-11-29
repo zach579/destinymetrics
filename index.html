@@ -274,7 +274,7 @@
       <div class="table-scroll">
         <table class="grid" id="entryGrid"><tbody><tr><td class="empty">Loading…</td></tr></tbody></table>
       </div>
-      <p class="hint" id="entryHint">The whole week on one screen. <b>Enter</b> moves down, <b>Tab</b> moves across. On a phone, swipe the metrics table sideways; Campus and Service stay visible. Everything autosaves to the shared database.</p>
+      <p class="hint" id="entryHint">The whole week on one screen. <b>Enter</b> moves down, <b>Tab</b> moves across. On a phone, swipe the metrics table sideways; Campus and Service stay visible. Everything autosaves to the shared database. Salvations: enter <b>0</b> when there were none. A blank means not entered yet.</p>
     </div>
   </section>
 
@@ -409,6 +409,9 @@
         <select id="nPeopleSel" onchange="renderNextPeople()" aria-label="Which people to show">
           <option value="open">Needs follow-up</option>
           <option value="decision">All connect-card decisions</option>
+          <option value="new_here">New Here</option>
+          <option value="dk_first_time">DK first-time guests</option>
+          <option value="post_baptism">Post-baptism follow-up</option>
           <option value="baptism_reg">Baptism registrations</option>
           <option value="">Everything</option>
         </select>
@@ -418,6 +421,11 @@
       <p class="hint">Oldest first. Red means waiting more than 7 days. Names open the person in Planning Center. You see people from your own campuses.</p>
     </div>
     <div class="cards" id="nextStats"></div>
+    <div class="card" id="ftCard">
+      <h2>First-time guests<button type="button" class="info-btn" onclick="showSource(event,'firsttime')" aria-label="Where first-time counts come from" aria-expanded="false">i</button></h2>
+      <div class="table-scroll"><table class="grid" id="ftTable"></table></div>
+      <p class="hint" id="ftHint">Kids and Wednesday youth count Planning Center check-ins flagged as one-time guests. Adults count first DC Digital Connect Card submissions, one per person.</p>
+    </div>
     <div class="card">
       <div class="row" style="align-items:center">
         <h2 style="margin:0" id="nextChartTitle">By week</h2>
@@ -1282,7 +1290,7 @@ function drawVolChart(){
 let nextPeopleRows=[], nextRegIds=new Set(), nextPeopleShown=[];
 const NEXT_STATUS={ready:'Needs follow-up',snoozed:'Snoozed',completed:'Completed',removed:'Removed',
   active:'Registered',canceled:'Canceled / cleared',waitlisted:'Waitlisted'};
-const NEXT_TYPE={decision:'Decision for Christ',baptism_interest:'Baptism interest',baptism_reg:'Baptism registration'};
+const NEXT_TYPE={decision:'Decision for Christ',baptism_interest:'Baptism interest',baptism_reg:'Baptism registration',new_here:'New Here',dk_first_time:'DK first-time guest',post_baptism:'Post-baptism follow-up'};
 const NEXT_EVENT_MIN=3;   // a campus needs at least this many usher-reported baptisms in a week to count as a Baptism Sunday
 let nextChartData=null, nextChartMode='dec';
 function setNextChart(m){ nextChartMode=m; document.getElementById('nChartDec').classList.toggle('on',m==='dec'); document.getElementById('nChartBap').classList.toggle('on',m==='bap'); drawNextChart(); }
@@ -1300,13 +1308,15 @@ async function renderNext(){
   const back=fromISO(weeks[0]); back.setDate(back.getDate()-7*26); const backISO=iso(back);
   const admin=myRole==='admin';
   const none=Promise.resolve({data:[],error:null});
-  const [eres,cres,fres,sres,pres,rres]=await Promise.all([
+  const [eres,cres,fres,sres,pres,rres,ftRes,qres]=await Promise.all([
     sb.from('entries').select('week,service_id,salvations,baptisms').gte('week',backISO),
     sb.rpc('next_steps_counts_v2',{from_week:backISO}),
     sb.rpc('next_steps_funnel',{from_week:weeks[0]}),
     sb.from('sync_status').select('*').eq('job','next_steps'),
     sb.from('next_steps_people').select('*').gte('week',weeks[0]).order('occurred_at',{ascending:false}).range(0,1999),
-    sb.from('next_steps_people').select('pco_person_id').eq('source','baptism_reg').range(0,4999)
+    sb.from('next_steps_people').select('pco_person_id').eq('source','baptism_reg').range(0,4999),
+    sb.from('first_time_counts').select('*').gte('week',weeks[0]).order('week',{ascending:false}).range(0,1999),
+    sb.from('next_steps_people').select('source,status,occurred_at,campus_id').in('source',['new_here','dk_first_time','post_baptism']).in('status',['ready','snoozed']).range(0,4999)
   ]);
   if(token!==nextRenderToken) return;
   const err=[eres,cres,fres,pres,rres].map(r=>r.error).find(Boolean);
@@ -1348,12 +1358,24 @@ async function renderNext(){
   const done=pco('decision','completed_count',null,cid);
   const interest=pco('baptism_interest','total',null,cid), interestOpen=pco('baptism_interest','open_count',null,cid);
   const regs=pco('baptism_reg','total',null,cid), bapt=usher('baptisms',null,cid);
+  // New follow-up queues (ftRes/qres failures are non-fatal: the table may
+  // not exist yet if the migration hasn't been applied).
+  const qrows=(qres.error?[]:(qres.data||[])).filter(r=>!cid||r.campus_id===cid);
+  const qOpen=s=>qrows.filter(r=>r.source===s).length;
+  const qOverdue=s=>qrows.filter(r=>r.source===s&&Date.now()-new Date(r.occurred_at).getTime()>7*86400000).length;
+  const qOldest=s=>{ const ds=qrows.filter(r=>r.source===s).map(r=>r.occurred_at).sort(); return ds.length?ds[0]:null; };
+  const waitLbl=d=>{ if(!d) return 'all caught up'; const days=Math.floor((Date.now()-new Date(d).getTime())/86400000); return days<1?'oldest opened today':'oldest waiting '+days+(days===1?' day':' days'); };
+  const bapOpen=interestOpen+qOpen('post_baptism');
+  const bapOverdue=pco('baptism_interest','overdue_count',null,cid)+qOverdue('post_baptism');
   const frows=(fres.data||[]).filter(r=>!cid||r.campus_id===cid);
   const decided=frows.reduce((a,r)=>a+(r.decided||0),0), decReg=frows.reduce((a,r)=>a+(r.registered||0),0);
   document.getElementById('nextStats').innerHTML=`
     <div class="stat"><div class="lbl">Decisions${infoBtn('cards')}</div><div class="val">${fmt(cards)}</div><span class="delta flat">connect cards · ${fmt(hands)} salvations</span></div>
     <div class="stat"><div class="lbl">Open follow-ups${infoBtn('open')}</div><div class="val">${fmt(open)}</div><span class="delta ${overdue?'down':'flat'}">${overdue?fmt(overdue)+' waiting over 7 days':open?'all within 7 days':'all caught up'}</span></div>
-    <div class="stat"><div class="lbl">Baptized${infoBtn('baptized')}</div><div class="val">${fmt(bapt)}</div><span class="delta flat">${fmt(regs)} signed up · ${fmt(decReg)} of ${fmt(decided)} decisions signed up</span></div>`;
+    <div class="stat"><div class="lbl">Baptized${infoBtn('baptized')}</div><div class="val">${fmt(bapt)}</div><span class="delta flat">${fmt(regs)} signed up · ${fmt(decReg)} of ${fmt(decided)} decisions signed up</span></div>
+    <div class="stat"><div class="lbl">New Here${infoBtn('open')}</div><div class="val">${fmt(qOpen('new_here'))}</div><span class="delta ${qOverdue('new_here')?'down':'flat'}">${waitLbl(qOldest('new_here'))}</span></div>
+    <div class="stat"><div class="lbl">Baptism follow-up${infoBtn('open')}</div><div class="val">${fmt(bapOpen)}</div><span class="delta ${bapOverdue?'down':'flat'}">${bapOverdue?fmt(bapOverdue)+' waiting over 7 days':'all within 7 days'}</span></div>
+    <div class="stat"><div class="lbl">DK first-time guests${infoBtn('open')}</div><div class="val">${fmt(qOpen('dk_first_time'))}</div><span class="delta ${qOverdue('dk_first_time')?'down':'flat'}">${qOverdue('dk_first_time')?fmt(qOverdue('dk_first_time'))+' waiting over 7 days':waitLbl(qOldest('dk_first_time'))}</span></div>`;
 
   // ---- charts ----
   const labels=weeks.map(w=>fromISO(w).toLocaleDateString(undefined,{month:'short',day:'numeric'}));
@@ -1404,6 +1426,25 @@ async function renderNext(){
   [...weeks].reverse().forEach(w=>{ wh+=`<tr><td class="campus">${fmtWeek(w)}</td>${line(w,cid)}</tr>`; });
   document.getElementById('nextWeekTable').innerHTML=wh+'</tbody>';
 
+  // ---- first-time guests ----
+  const ftEl=document.getElementById('ftTable');
+  if(ftEl){
+    if(ftRes.error){ ftEl.innerHTML='<tbody><tr><td class="empty">First-time counts aren’t set up yet (the first_time_counts table is missing).</td></tr></tbody>'; }
+    else{
+      const ft=(ftRes.data||[]).filter(r=>!cid||r.campus_id===cid);
+      const ftWeeks=[...new Set(ft.map(r=>r.week))].sort().reverse();
+      const fsum=(w,col)=>ft.filter(r=>r.week===w).reduce((a,r)=>a+(Number(r[col])||0),0);
+      const hasAdults=ft.some(r=>r.adults!=null);
+      let fh='<thead><tr><th>Week</th><th style="text-align:center">Adults</th><th style="text-align:center">Youth (Wed)</th><th style="text-align:center">Kids</th></tr></thead><tbody>';
+      if(!ftWeeks.length) fh+='<tr><td class="empty" colspan="4">No first-time counts in this range yet.</td></tr>';
+      ftWeeks.forEach(w=>{ fh+=`<tr><td class="campus">${fmtWeek(w)}</td><td style="text-align:center">${hasAdults?fmt(fsum(w,'adults')):'—'}</td><td style="text-align:center">${fmt(fsum(w,'youth'))}</td><td style="text-align:center">${fmt(fsum(w,'kids'))}</td></tr>`; });
+      ftEl.innerHTML=fh+'</tbody>';
+      document.getElementById('ftHint').textContent=hasAdults
+        ? 'Kids and Wednesday youth count Planning Center check-ins flagged as one-time guests. Adults count first DC Digital Connect Card submissions, one per person.'
+        : 'Kids and Wednesday youth count Planning Center check-ins flagged as one-time guests. Adults are not tracked yet: the connect-card form no longer asks "Are you new here?"';
+    }
+  }
+
   nextPeopleRows=(pres.data||[]).filter(r=>r.source!=='baptism_interest'&&(!cid||r.campus_id===cid));
   nextRegIds=new Set((rres.data||[]).map(r=>r.pco_person_id).filter(Boolean));
   renderNextPeople();
@@ -1419,13 +1460,14 @@ function nextDetail(r){
 function renderNextPeople(){
   const mode=document.getElementById('nPeopleSel').value;
   const isOpen=r=>r.status==='ready'||r.status==='snoozed';
+  const openSrc=r=>r.source==='decision'||r.source==='new_here'||r.source==='dk_first_time'||r.source==='post_baptism';
   const rows=nextPeopleRows.filter(r=>r.status!=='removed' && (
-    mode==='open' ? (r.source==='decision'&&isOpen(r))
+    mode==='open' ? (openSrc(r)&&isOpen(r))
     : mode==='open_interest' ? (r.source==='baptism_interest'&&isOpen(r))
     : mode ? r.source===mode : true));
   if(mode==='open') rows.sort((a,b)=>String(a.occurred_at).localeCompare(String(b.occurred_at)));
-  const openN=nextPeopleRows.filter(r=>r.source==='decision'&&isOpen(r)).length;
-  const lateN=nextPeopleRows.filter(r=>r.source==='decision'&&isOpen(r)&&Date.now()-new Date(r.occurred_at).getTime()>7*86400000).length;
+  const openN=nextPeopleRows.filter(r=>openSrc(r)&&isOpen(r)).length;
+  const lateN=nextPeopleRows.filter(r=>openSrc(r)&&isOpen(r)&&Date.now()-new Date(r.occurred_at).getTime()>7*86400000).length;
   const bd=document.getElementById('nextOpenBadge'); bd.textContent=openN; bd.className='badge'+(lateN?' red':''); bd.title=lateN?lateN+' waiting over 7 days':'';
   nextPeopleShown=rows;
   const tbl=document.getElementById('nextPeopleTable');
@@ -1461,7 +1503,7 @@ async function renderGlance(){
   const my=++glanceToken, el=document.getElementById('dashGlance');
   const weekAgo=new Date(Date.now()-7*86400000).toISOString();
   const [ov,st]=await Promise.all([
-    sb.from('next_steps_people').select('id',{count:'exact',head:true}).eq('source','decision').in('status',['ready','snoozed']).lt('occurred_at',weekAgo),
+    sb.from('next_steps_people').select('id',{count:'exact',head:true}).in('source',['decision','new_here','dk_first_time','post_baptism']).in('status',['ready','snoozed']).lt('occurred_at',weekAgo),
     sb.from('sync_status').select('job,last_success,last_error')
   ]);
   if(my!==glanceToken) return;
@@ -1838,12 +1880,26 @@ const PCO_BAPTISM_WORKFLOWS=[
   {campus:'Lewisburg',  name:'DL - (cc) Baptism',              url:'https://people.planningcenteronline.com/workflows/426873'},
   {campus:'Shelbyville',name:'DS - (cc) I want to baptized',   url:'https://people.planningcenteronline.com/workflows/665323'}
 ];
+// Follow-up queues surfaced in Needs follow-up (added Nov 29, 2026).
+const PCO_NEW_HERE_WORKFLOWS=[
+  {campus:'Columbia',   name:'DC - (cc) New Here', url:'https://people.planningcenteronline.com/workflows/436551'},
+  {campus:'Lewisburg',  name:'DL - (cc) New Here', url:'https://people.planningcenteronline.com/workflows/426872'},
+  {campus:'Shelbyville',name:'DS - (cc) New Here', url:'https://people.planningcenteronline.com/workflows/665321'}
+];
+const PCO_DK_FIRST_TIME_WORKFLOWS=[
+  {campus:'Columbia',   name:'DK | First Time Guest', url:'https://people.planningcenteronline.com/workflows/722125'}
+];
+const PCO_POST_BAPTISM_WORKFLOWS=[
+  {campus:'Columbia',   name:'DC: Post Baptism Communications', url:'https://people.planningcenteronline.com/workflows/671625'},
+  {campus:'Columbia',   name:'Post-Baptism Communications', url:'https://people.planningcenteronline.com/workflows/538585'}
+];
+const wfLinksFollowup=()=>PCO_DECISION_WORKFLOWS.concat(PCO_NEW_HERE_WORKFLOWS,PCO_DK_FIRST_TIME_WORKFLOWS,PCO_POST_BAPTISM_WORKFLOWS).map(w=>({label:w.campus+' — '+w.name, url:w.url}));
 const PCO_BAPTISM_SIGNUP={name:'Baptism Sunday', url:'https://registrations.planningcenteronline.com/signups/2234946'};
 const wfLinks=()=>PCO_DECISION_WORKFLOWS.map(w=>({label:w.campus+' — '+w.name, url:w.url}));
 const SOURCES={
   hands:{title:'Salvations', from:'Usher reports',
     crumb:['Usher Form','“Salvations” answer','DestinyMetrics','Enter Counts','Salvations'],
-    text:'What ushers submit on the Usher Form after each service, added up across every service in the range (Wednesday youth included).',
+    text:'What ushers submit on the Usher Form after each service, added up across every service in the range (Wednesday youth included). Enter 0 when a service had no salvations; a blank means the number was not entered.',
     links:[{label:'Open Enter Counts to see each service’s number', view:'entry'}]},
   baptized:{title:'Baptized', from:'Usher reports',
     crumb:['Usher Form','“Baptisms” answer','DestinyMetrics','Enter Counts','Baptisms'],
@@ -1854,9 +1910,9 @@ const SOURCES={
     text:'Everyone added to a campus’s decision workflow, counted in the week their card was created. Removed cards are left out. Updates hourly.',
     links:wfLinks},
   open:{title:'Open follow-ups', from:'Planning Center People',
-    crumb:['Planning Center','People','Workflows','(campus) Decision for Christ workflow','cards not completed'],
-    text:'Cards in the decision workflows that are still Ready or Snoozed — the people someone still needs to follow up with. Updates hourly.',
-    links:wfLinks},
+    crumb:['Planning Center','People','Workflows','(campus) Decision / New Here / First Time / Post Baptism workflows','cards not completed'],
+    text:'Cards in the decision, New Here, DK first-time guest, and post-baptism workflows that are still Ready or Snoozed — the people someone still needs to follow up with. Updates hourly.',
+    links:wfLinksFollowup},
   ratio:{title:'Cards per 100 salvations', from:'Calculated here',
     crumb:['Connect cards','÷','Salvations'],
     text:'Connect-card decisions divided by salvations (hands raised in service) for the same weeks and campus. It shows how many of the people who responded in service also turned in a card.',
@@ -1961,8 +2017,12 @@ const SOURCES={
     links:[]},
   people:{title:'People list', from:'Planning Center',
     crumb:['Planning Center','People','Workflows  /  Registrations','Signups'],
-    text:'The same decision-workflow cards and Baptism Sunday registrations behind the counts above. Each name opens that person in Planning Center.',
-    links:()=>wfLinks().concat([{label:PCO_BAPTISM_SIGNUP.name+' signup', url:PCO_BAPTISM_SIGNUP.url}])}
+    text:'The same decision, New Here, DK first-time guest, and post-baptism workflow cards and Baptism Sunday registrations behind the counts above. Each name opens that person in Planning Center.',
+    links:()=>wfLinksFollowup().concat([{label:PCO_BAPTISM_SIGNUP.name+' signup', url:PCO_BAPTISM_SIGNUP.url}])},
+  firsttime:{title:'First-time guests', from:'Planning Center Check-ins',
+    crumb:['Planning Center','Check-ins','Kids and youth event times','one-time guests'],
+    text:'Kids (Sunday) and Wednesday youth count check-ins flagged as one-time guests in Planning Center, per week. Adults count first DC Digital Connect Card submissions, one per person.',
+    links:[]}
 };
 function infoBtn(key){
   const s=SOURCES[key]; if(!s) return '';

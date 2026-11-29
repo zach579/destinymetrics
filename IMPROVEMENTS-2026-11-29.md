@@ -1,0 +1,108 @@
+# DestinyMetrics improvements — Nov 29, 2026 (Zach approved 1, 3, 4, 5)
+
+Working copy of https://github.com/zach579/destinymetrics (public repo, cloned
+Nov 29, 2026).
+
+## Deploy status
+
+- Migrations: APPLIED Nov 29, 2026 via the Supabase Management API and
+  verified (test `new_here` row inserted and deleted; both new tables
+  readable and empty). See "Deploy order" below.
+- GitHub `main` push and Apps Script `Code.js` deploy: see the deploy log
+  at the bottom of this file.
+
+## What changed
+
+### #1 — The real waiting work, where the team already looks
+- `Code.js` `syncNextSteps_()` now also pulls New Here, DK First Time Guest,
+  and Post Baptism workflow cards into `next_steps_people` (new sources
+  `new_here`, `dk_first_time`, `post_baptism`; Columbia + Lewisburg +
+  Shelbyville New Here; Columbia only for the other two — no DL/DS
+  equivalents were found).
+- The older unprefixed "Post-Baptism Communications" workflow 538585 is
+  Columbia (confirmed by Zach Nov 29, 2026) and is pulled by a separate
+  `pullWorkflows` call. It has 82 cards but 0 ready, so it adds history, not
+  open follow-ups.
+- The Sunday 2 PM and Thursday metrics emails now carry a "Needs follow-up
+  (open now)" block with open counts and the over-7-days share per queue.
+  The email still sends if that read fails.
+- `index.html` Next Steps section: three new stat cards (New Here, Baptism
+  follow-up, DK first-time guests); the "Needs follow-up" list and badge now
+  cover all four queues, not just decisions; new list filters for each queue;
+  the at-a-glance overdue count covers all four queues too.
+
+### #3 — Null vs zero on salvations
+- `index.html`: Enter Counts now says "Salvations: enter 0 when there were
+  none. A blank means not entered yet." The Salvations info text says the same.
+- The habit half is a nudge to Jonathan (see below) — nothing in code can
+  tell a real zero from a blank that was never entered.
+
+### #4 — First-time guests on the dashboard
+- New table `first_time_counts` (see migration
+  `20261129010000_first_time_counts.sql`): one row per (week, campus,
+  service label); kids and youth count PCO check-ins with `one_time_guest`.
+- Adults count each person's FIRST DC Digital Connect Card submission ever
+  (form 605667; Zach confirmed Nov 29, 2026 that adult first-timers come
+  from the DC connect card). The form has no "Are you new here?" question,
+  so first submission is the signal. Tracked in the new `ft_adults_seen`
+  table (migration `20261129020000_ft_adults_seen.sql`): the hourly
+  `syncFirstTimeAdults_()` checks recent submissions against it, and the
+  first run ever (empty table) does a full backfill pass instead, so nobody
+  is missed. `syncFirstTimeAdultsBackfill()` is the manual redo.
+- `Code.js` `syncFirstTime_()` runs hourly inside `syncNextSteps()`
+  (current week); `syncFirstTimeBackfill_(weeks)` is a manual backfill for
+  kids/youth.
+- `index.html`: a "First-time guests" table in the Next Steps section
+  (Adults / Youth (Wed) / Kids by week).
+
+### #5 — Who to contact stops going stale
+- `Code.js` `syncGTContact_()` ports the dashboard's `gtContactDerive()`
+  server-side and runs hourly inside `syncNextSteps()`. The dashboard's own
+  `syncGTContact()` stays as an idempotent backup.
+
+## Deploy order (matters)
+
+1. Apply the migrations in Supabase first (SQL editor or `supabase db push`):
+   - `20261129000000_next_steps_sources.sql` — widens the
+     `next_steps_people_source_check` constraint to allow the three new
+     sources. WITHOUT THIS, the hourly Next Steps sync will fail on the
+     constraint the moment the new Code.js goes live (verified Nov 29, 2026:
+     the upsert RPC returns 400 / check-constraint violation for a
+     `new_here` row).
+   - `20261129010000_first_time_counts.sql` — creates `first_time_counts`
+     with campus-scoped RLS (same `can_access_campus` pattern as
+     `next_steps_people`).
+   - `20261129020000_ft_adults_seen.sql` — creates `ft_adults_seen` with
+     the same RLS pattern.
+2. Deploy `Code.js` to the Apps Script project (`clasp push` from this
+   directory — see `.clasp.json` — or paste into the script editor).
+3. Push this branch to GitHub `main`; Netlify auto-deploys the frontend.
+4. Verify: run `syncNextSteps()` once manually in the Apps Script editor
+   and check the log lines ("Next steps synced", "GT contact sync",
+   "First-time sync"); open the dashboard and check the new stat cards and
+   the First-time guests table; run `syncFirstTimeBackfill_(12)` once for
+   history (kids/youth — adults backfill happens automatically on the first
+   hourly run, or run `syncFirstTimeAdultsBackfill()` manually).
+5. Send the Jonathan nudge (below) so Wednesday youth salvations get
+   entered as 0 when there are none.
+
+## Nudge draft for Jonathan (Zach to send)
+
+> Hey Jonathan, quick process thing on the metrics. When you enter Wednesday
+> youth counts, can you put 0 for salvations when there weren't any, instead
+> of leaving it blank? A blank reads as "not entered" everywhere, so right
+> now I can't tell whether there were no salvations or nobody entered them.
+> Same for the last three Wednesdays if you remember them, and the 10 AM
+> service today is blank too. Thanks man.
+
+## Open questions (both answered Nov 29, 2026)
+
+- Adult first-timers: the DC connect card (form 605667), first submission
+  per person. Implemented in #4 above.
+- Workflow 538585 "Post-Baptism Communications": Columbia. Included in #1.
+
+## Deploy log
+
+- Nov 29, 2026 ~6:00 PM CT: all three migrations applied via the Supabase
+  Management API; verified with a test `new_here` row (inserted, then
+  deleted) and empty selects on both new tables.
