@@ -1459,6 +1459,9 @@ function syncGTContact() {
  *    where[person_id] filters, so "first ever" is tracked in the
  *    ft_adults_seen table: the hourly job checks recent submissions against
  *    it, and the first run (empty table) does a full backfill pass instead.
+ * Columbia only (Zach, Nov 29, 2026): the kids/youth event loop skips
+ * non-Columbia mappings, and adults are Columbia by definition (form
+ * 605667 is the Columbia card). Attendance itself stays multi-campus.
  * Runs hourly inside syncNextSteps() (current week only). Run
  * syncFirstTimeBackfill_(weeks) manually for history.
  */
@@ -1513,6 +1516,7 @@ function syncFirstTime_() {
   var rows = [];
   var counts = { kids: 0, youth: 0 };
   PCO_EVENT_MAP.forEach(function (m) {
+    if (m.campus !== 'Columbia') return;   // Columbia only (Zach, Nov 29, 2026)
     var sid = services[m.campus + '|' + m.service];
     if (!sid) { Logger.log('First-time: no service in app for ' + m.campus + ' ' + m.service); return; }
     var et = ftFindEventTime_(m);
@@ -1546,6 +1550,7 @@ function syncFirstTimeBackfill_(weekCount, offsetWeeks) {
   rangeEnd.setDate(rangeEnd.getDate() + 7);
   var rowByKey = {};
   PCO_EVENT_MAP.forEach(function (m) {
+    if (m.campus !== 'Columbia') return;   // Columbia only (Zach, Nov 29, 2026)
     var sid = services[m.campus + '|' + m.service];
     if (!sid) throw new Error('CampusMetrics service missing: ' + m.campus + ' ' + m.service);
     var flexible = soloMapping_(m);
@@ -2003,13 +2008,17 @@ function syncGrowthTrackStep3Forms(opts) {
   return summary;
 }
 
-/** Eligible = all 3 dates, non-empty team_preference, pco id, not yet stamped. */
+/** Eligible = all 3 dates, non-empty team_preference, pco id, not yet stamped.
+ *  Columbia only (Zach, Nov 29, 2026: Growth Track focus is Columbia). */
 function gtStep3FetchEligible_(token) {
+  var campusId = {};
+  sbFetchAll_('campuses', token).forEach(function (c) { campusId[c.name] = c.id; });
   var path = '/rest/v1/growth_track_people'
     + '?select=id,name,phone,email,birth_date,pco_person_id,step1_date,step2_date,step3_date,team_preference,form_551600_submission_id'
     + '&step1_date=not.is.null&step2_date=not.is.null&step3_date=not.is.null'
     + '&team_preference=not.is.null'
     + '&form_551600_submission_id=is.null'
+    + '&campus_id=eq.' + campusId['Columbia']
     + '&order=step3_date.asc,name';
   var res = UrlFetchApp.fetch(SUPABASE_URL + path, {
     headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token },
