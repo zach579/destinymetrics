@@ -106,3 +106,17 @@ Nov 29, 2026).
 - Nov 29, 2026 ~6:00 PM CT: all three migrations applied via the Supabase
   Management API; verified with a test `new_here` row (inserted, then
   deleted) and empty selects on both new tables.
+- Nov 29, 2026 ~6:15 PM CT: pushed to GitHub `main` (commits 5d38a1c and
+  19782b2); Netlify auto-deployed the frontend — "First-time guests" and
+  the New Here card confirmed live on metrics.destinychurchtn.com.
+- Nov 29, 2026 ~6:30 PM CT: `Code.js` pasted by Zach into the Apps Script
+  editor and saved (2,184 lines). `syncNextSteps()` ran clean: 2,210 rows
+  (258 decisions, 255 baptism interest, 170 baptism registrations,
+  1,121 new here, 282 DK first-time, 124 post-baptism); GT contact sync 0
+  patched, 0 needed; adults backfill 482 people / 63 weeks; kids/youth
+  backfill 117 rows over 12 weeks. Verified in Supabase after the runs:
+  `ft_adults_seen` 482 rows, `first_time_counts` 180 rows.
+- Note: the manual adults backfill re-reporting 482 people is by design —
+  it rebuilds the first-seen map from PCO history and upserts
+  idempotently. The hourly job takes the incremental path now that the
+  seen table is populated, so it will not redo the full backfill each run.
