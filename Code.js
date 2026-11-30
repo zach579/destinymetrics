@@ -1157,24 +1157,29 @@ function sbFetchAll_(table, token) {
 }
 
 /* ================= NEXT STEPS (added 2026-10-08, v2) =================
- * Feeds the "Next Steps" tab in DestinyMetrics.
- *  - Decisions for Christ: people on each campus's connect-card decision workflow (PCO People)
- *  - Baptism interest: people on each campus's "I want to be baptized" connect-card workflow
+ * Feeds the "Next Steps" tab in DestinyMetrics. Columbia only (Zach,
+ * Nov 29, 2026: Next Steps pulls no data from Lewisburg or Shelbyville).
+ *  - Decisions for Christ: people on the Columbia connect-card decision workflow (PCO People)
+ *  - Baptism interest: people on the Columbia "I want to be baptized" connect-card workflow
  *  - Baptism registrations: attendees of the "Baptism Sunday" signup (PCO Registrations),
- *    campus taken from the option they picked.
+ *    campus taken from the option they picked; only Columbia attendees kept.
  * Hands raised + baptized counts already come from the usher form (salvations / baptisms).
  * Runs hourly via installNextStepsTrigger(); safe to run by hand any time (it upserts by id).
  * Every run records success/failure in the Supabase sync_status table (the app shows it),
  * and a failure emails the alert recipients at most once a day.
  */
-const NEXT_STEPS_DECISION_WORKFLOWS = { 'Columbia': '436515', 'Lewisburg': '426876', 'Shelbyville': '665330' };
-const NEXT_STEPS_BAPTISM_WORKFLOWS  = { 'Columbia': '436544', 'Lewisburg': '426873', 'Shelbyville': '665323' };
+// Columbia only, Nov 29, 2026 (Zach: Next Steps pulls no Lewisburg or
+// Shelbyville data). The Lewisburg/Shelbyville workflow ids were removed
+// from these maps; existing non-Columbia rows were deleted from
+// next_steps_people the same day.
+const NEXT_STEPS_DECISION_WORKFLOWS = { 'Columbia': '436515' };
+const NEXT_STEPS_BAPTISM_WORKFLOWS  = { 'Columbia': '436544' };
 // Follow-up queues added Nov 29, 2026 (see the migration
 // 20261129000000_next_steps_sources.sql, which must be applied first):
-// New Here, DK First Time Guest (Columbia only — no DL/DS equivalent found),
-// Post Baptism Communications (Columbia only; the older unprefixed 538585
-// workflow is also Columbia and is pulled by a separate call below).
-const NEXT_STEPS_NEW_HERE_WORKFLOWS = { 'Columbia': '436551', 'Lewisburg': '426872', 'Shelbyville': '665321' };
+// New Here, DK First Time Guest, Post Baptism Communications (all Columbia;
+// the older unprefixed 538585 workflow is also Columbia and is pulled by a
+// separate call below).
+const NEXT_STEPS_NEW_HERE_WORKFLOWS = { 'Columbia': '436551' };
 const NEXT_STEPS_DK_FIRST_TIME_WORKFLOWS = { 'Columbia': '722125' };
 const NEXT_STEPS_POST_BAPTISM_WORKFLOWS = { 'Columbia': '671625' };
 const NEXT_STEPS_BAPTISM_SIGNUP = '2234946';
@@ -1243,6 +1248,7 @@ function syncNextSteps_() {
     const selName = (sel && sel.attributes && sel.attributes.name) || '';
     const campus = Object.keys(campusId).filter(function (n) { return selName.toLowerCase().indexOf(n.toLowerCase()) >= 0; })[0];
     if (!campus) return;   // no campus option chosen
+    if (campus !== 'Columbia') return;   // Next Steps is Columbia only (Zach, Nov 29, 2026)
     const pid = rel.person && rel.person.data && rel.person.data.id;
     const a = att.attributes;
     rows.push({
@@ -1400,7 +1406,13 @@ function gtContactDerive_(r, today) {
 }
 function syncGTContact_() {
   var token = sbSignIn_();
-  var rows = sbFetchAll_('growth_track_people', token);
+  // Columbia only (Zach, Nov 29, 2026: Growth Track focus is Columbia).
+  // Other campuses keep refreshing through the dashboard's own sync.
+  var campusId = {};
+  sbFetchAll_('campuses', token).forEach(function (c) { campusId[c.name] = c.id; });
+  var rows = sbFetchAll_('growth_track_people', token).filter(function (r) {
+    return r.campus_id === campusId['Columbia'];
+  });
   var today = new Date();
   var patched = 0, needed = 0;
   rows.forEach(function (r) {
