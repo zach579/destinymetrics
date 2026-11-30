@@ -882,13 +882,14 @@ function syncBackup() {
  * Both include the previous week's attendance for comparison and flag missing rows.
  */
 
-/** Open follow-up counts by source for the metrics emails. Counts are "open
- *  now" (Ready or Snoozed), across all weeks, with the over-7-days share.
- *  Read-only; callers must treat a failure as non-fatal so the email still
- *  goes out. */
-function nextStepsOpenCounts_(token) {
+/** Open follow-up counts by campus and source for the metrics emails.
+ *  Counts are "open now" (Ready or Snoozed), across all weeks, with the
+ *  over-7-days share. Grouped by campus name so each campus reads its own
+ *  line in the email instead of one mixed total. Read-only; callers must
+ *  treat a failure as non-fatal so the email still goes out. */
+function nextStepsOpenCounts_(token, campusById) {
   var res = UrlFetchApp.fetch(SUPABASE_URL +
-    '/rest/v1/next_steps_people?select=source,status,occurred_at&status=in.(ready,snoozed)&limit=5000', {
+    '/rest/v1/next_steps_people?select=source,status,occurred_at,campus_id&status=in.(ready,snoozed)&limit=5000', {
     headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token },
     muteHttpExceptions: true
   });
@@ -897,7 +898,9 @@ function nextStepsOpenCounts_(token) {
   var out = {};
   var weekAgo = Date.now() - 7 * 86400000;
   rows.forEach(function (r) {
-    var o = out[r.source] || (out[r.source] = { open: 0, overdue: 0 });
+    var campus = (campusById[r.campus_id] && campusById[r.campus_id].name) || 'Unknown';
+    var per = out[campus] || (out[campus] = {});
+    var o = per[r.source] || (per[r.source] = { open: 0, overdue: 0 });
     o.open++;
     if (new Date(r.occurred_at).getTime() < weekAgo) o.overdue++;
   });
@@ -997,23 +1000,33 @@ function sendMetricsReport_(reportName, includeService) {
       attendance:0, previousAttendance:0, volunteers:0, salvations:0, baptisms:0, missing:0});
 
   var followup = null;
-  try { followup = nextStepsOpenCounts_(token); } catch (e) { Logger.log('Follow-up counts unavailable for email: ' + e); }
+  try { followup = nextStepsOpenCounts_(token, campusById); } catch (e) { Logger.log('Follow-up counts unavailable for email: ' + e); }
   var followupText = '';
   var followupHtml = '';
   if (followup) {
     var fuLabels = { decision: 'Decisions', new_here: 'New Here', baptism_interest: 'Baptism interest', post_baptism: 'Post-baptism', dk_first_time: 'DK first-time guests' };
-    var fuParts = [];
-    var fuHtmlParts = [];
-    ['decision', 'new_here', 'baptism_interest', 'post_baptism', 'dk_first_time'].forEach(function (k) {
-      var o = followup[k];
-      if (o && o.open) {
-        fuParts.push(fuLabels[k] + ' ' + o.open + (o.overdue ? ' (' + o.overdue + ' over 7 days)' : ''));
-        fuHtmlParts.push('<b>' + reportEscape_(fuLabels[k]) + ' ' + o.open + '</b>' + (o.overdue ? ' <span style="color:#be123c">(' + o.overdue + ' over 7 days)</span>' : ''));
+    var fuTextLines = [];
+    var fuHtmlLines = [];
+    campuses.forEach(function (c) {
+      var per = followup[c.name];
+      if (!per) return;
+      var fuParts = [];
+      var fuHtmlParts = [];
+      ['decision', 'new_here', 'baptism_interest', 'post_baptism', 'dk_first_time'].forEach(function (k) {
+        var o = per[k];
+        if (o && o.open) {
+          fuParts.push(fuLabels[k] + ' ' + o.open + (o.overdue ? ' (' + o.overdue + ' over 7 days)' : ''));
+          fuHtmlParts.push('<b>' + reportEscape_(fuLabels[k]) + ' ' + o.open + '</b>' + (o.overdue ? ' <span style="color:#be123c">(' + o.overdue + ' over 7 days)</span>' : ''));
+        }
+      });
+      if (fuParts.length) {
+        fuTextLines.push(c.name + ': ' + fuParts.join(' · '));
+        fuHtmlLines.push('<b>' + reportEscape_(c.name) + ':</b> ' + fuHtmlParts.join(' &nbsp;·&nbsp; '));
       }
     });
-    if (fuParts.length) {
-      followupText = 'Needs follow-up (open now): ' + fuParts.join(' · ') + '\n';
-      followupHtml = '<p style="margin:12px 0 0"><b>Needs follow-up (open now):</b> ' + fuHtmlParts.join(' &nbsp;·&nbsp; ') + '</p>';
+    if (fuTextLines.length) {
+      followupText = 'Needs follow-up (open now):\n' + fuTextLines.map(function (l) { return '  ' + l; }).join('\n') + '\n';
+      followupHtml = '<p style="margin:12px 0 0"><b>Needs follow-up (open now):</b><br>' + fuHtmlLines.join('<br>') + '</p>';
     } else {
       followupText = 'Needs follow-up (open now): all caught up\n';
       followupHtml = '<p style="margin:12px 0 0"><b>Needs follow-up (open now):</b> all caught up</p>';
