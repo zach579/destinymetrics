@@ -127,3 +127,16 @@ Nov 29, 2026).
 - Nov 29, 2026 ~6:45 PM CT: email follow-up block changed to one line per
   campus (commit 35c5040, pushed to GitHub). Needs one more Code.js paste
   in the Apps Script editor to go live; no migration needed for this one.
+- Nov 29, 2026 ~6:55 PM CT: Columbia-only Next Steps deployed (commit
+  7edbc4e, includes the per-campus email block): workflow maps Columbia
+  only, registrations skip non-Columbia attendees, GT contact sync
+  Columbia only. Zach pasted, `syncNextSteps()` ran clean: 1,101 rows
+  (127 decisions, 73 baptism interest, 91 baptism registrations, 404 new
+  here, 282 DK first-time, 124 post-baptism). Deleted 1,119 non-Columbia
+  rows from `next_steps_people` (1,109 Lewisburg, 10 Shelbyville);
+  verified 0 remain. Remaining by source: decision 128,
+  baptism_interest 73, baptism_reg 92, dk_first_time 282, new_here 404,
+  post_baptism 124 (the +1s vs the sync log are older Columbia rows the
+  current sync no longer returns). First-time guest sync still pulls all
+  three campuses (check-ins/form data, not the Next Steps pull); the
+  dashboard filters it by campus.
