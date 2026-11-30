@@ -25,7 +25,11 @@ Nov 29, 2026).
   open follow-ups.
 - The Sunday 2 PM and Thursday metrics emails now carry a "Needs follow-up
   (open now)" block with open counts and the over-7-days share per queue.
-  The email still sends if that read fails.
+  The email still sends if that read fails. Since Nov 29, 2026 the block
+  prints one line per campus (Columbia / Lewisburg / Shelbyville) instead
+  of one mixed total, so Zach reads the Columbia line; the sync itself
+  still stores all campuses because the dashboard is a shared three-campus
+  app.
 - `index.html` Next Steps section: three new stat cards (New Here, Baptism
   follow-up, DK first-time guests); the "Needs follow-up" list and badge now
   cover all four queues, not just decisions; new list filters for each queue;
@@ -120,3 +124,6 @@ Nov 29, 2026).
   it rebuilds the first-seen map from PCO history and upserts
   idempotently. The hourly job takes the incremental path now that the
   seen table is populated, so it will not redo the full backfill each run.
+- Nov 29, 2026 ~6:45 PM CT: email follow-up block changed to one line per
+  campus (commit 35c5040, pushed to GitHub). Needs one more Code.js paste
+  in the Apps Script editor to go live; no migration needed for this one.
