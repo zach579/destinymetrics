@@ -166,3 +166,9 @@ Nov 29, 2026).
   in one paste; after the paste the agent runs syncPCONow() once and
   the Lewisburg Youth (Wed) row for week Nov 29 should show kids 50.
   Deploy NOT live yet until Zach pastes.
+- Dec 3, 2026 ~5:08 PM CT: the paste task ended without the paste. It
+  waited on a Google sign-in for zrt538@gmail.com that was never
+  entered, then stopped. Nothing is live yet. Code f5e7c97 (email block
+  removal plus Lewisburg Wednesday kids) is committed and pushed and
+  ready; restart the paste task when Zach is back at his Mac and can
+  sign in.
