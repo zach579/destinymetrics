@@ -151,3 +151,18 @@ Nov 29, 2026).
   started Dec 3, 2026 ~2:55 PM CT (Phase 1: copy new Code.js, clear editor
   without saving, stop for Zach's Cmd+V). Deploy NOT live yet until Zach
   pastes and the agent saves, verifies, and runs syncNextSteps() once.
+- Dec 3, 2026: Zach asked to wire Lewisburg Wednesday kids into the
+  Wednesday report (he approved the fix). The report showed 0 kids
+  because the Youth (Wed) kids column was never filled in and the DK
+  Lewisburg Wednesday Nights event (139450) was not in PCO_EVENT_MAP.
+  Commit f5e7c97 adds that event sharing the Lewisburg Youth (Wed) row
+  with metric kids, and makes syncPCONow_ and syncPCOYouthHistory_
+  merge several mappings into one row instead of the backfill skipping
+  the second mapping; only the youth headcount mapping writes
+  volunteers. Verified counts for that event: Dec 2: 50 attendees,
+  Nov 25: 0 (Thanksgiving), Nov 18: 19, Nov 11: 29. The first-time
+  sync is unaffected (Columbia only). Browser paste task updated to
+  deploy f5e7c97 (which also carries the 48b76f4 email block removal)
+  in one paste; after the paste the agent runs syncPCONow() once and
+  the Lewisburg Youth (Wed) row for week Nov 29 should show kids 50.
+  Deploy NOT live yet until Zach pastes.
