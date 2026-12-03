@@ -882,31 +882,6 @@ function syncBackup() {
  * Both include the previous week's attendance for comparison and flag missing rows.
  */
 
-/** Open follow-up counts by campus and source for the metrics emails.
- *  Counts are "open now" (Ready or Snoozed), across all weeks, with the
- *  over-7-days share. Grouped by campus name so each campus reads its own
- *  line in the email instead of one mixed total. Read-only; callers must
- *  treat a failure as non-fatal so the email still goes out. */
-function nextStepsOpenCounts_(token, campusById) {
-  var res = UrlFetchApp.fetch(SUPABASE_URL +
-    '/rest/v1/next_steps_people?select=source,status,occurred_at,campus_id&status=in.(ready,snoozed)&limit=5000', {
-    headers: { apikey: ANON_KEY, Authorization: 'Bearer ' + token },
-    muteHttpExceptions: true
-  });
-  if (res.getResponseCode() >= 300) throw new Error('Next Steps read failed: ' + res.getContentText().slice(0, 200));
-  var rows = JSON.parse(res.getContentText() || '[]');
-  var out = {};
-  var weekAgo = Date.now() - 7 * 86400000;
-  rows.forEach(function (r) {
-    var campus = (campusById[r.campus_id] && campusById[r.campus_id].name) || 'Unknown';
-    var per = out[campus] || (out[campus] = {});
-    var o = per[r.source] || (per[r.source] = { open: 0, overdue: 0 });
-    o.open++;
-    if (new Date(r.occurred_at).getTime() < weekAgo) o.overdue++;
-  });
-  return out;
-}
-
 function sendSundayMetricsEmail() {
   sendMetricsReport_('Sunday', function(campusName, serviceLabel) {
     var configured = SERVICE_MAP[campusName] || {};
@@ -999,40 +974,6 @@ function sendMetricsReport_(reportName, includeService) {
   }, {sanctuary:0, kids:0, previousSanctuary:0, previousKids:0,
       attendance:0, previousAttendance:0, volunteers:0, salvations:0, baptisms:0, missing:0});
 
-  var followup = null;
-  try { followup = nextStepsOpenCounts_(token, campusById); } catch (e) { Logger.log('Follow-up counts unavailable for email: ' + e); }
-  var followupText = '';
-  var followupHtml = '';
-  if (followup) {
-    var fuLabels = { decision: 'Decisions', new_here: 'New Here', baptism_interest: 'Baptism interest', post_baptism: 'Post-baptism', dk_first_time: 'DK first-time guests' };
-    var fuTextLines = [];
-    var fuHtmlLines = [];
-    campuses.forEach(function (c) {
-      var per = followup[c.name];
-      if (!per) return;
-      var fuParts = [];
-      var fuHtmlParts = [];
-      ['decision', 'new_here', 'baptism_interest', 'post_baptism', 'dk_first_time'].forEach(function (k) {
-        var o = per[k];
-        if (o && o.open) {
-          fuParts.push(fuLabels[k] + ' ' + o.open + (o.overdue ? ' (' + o.overdue + ' over 7 days)' : ''));
-          fuHtmlParts.push('<b>' + reportEscape_(fuLabels[k]) + ' ' + o.open + '</b>' + (o.overdue ? ' <span style="color:#be123c">(' + o.overdue + ' over 7 days)</span>' : ''));
-        }
-      });
-      if (fuParts.length) {
-        fuTextLines.push(c.name + ': ' + fuParts.join(' · '));
-        fuHtmlLines.push('<b>' + reportEscape_(c.name) + ':</b> ' + fuHtmlParts.join(' &nbsp;·&nbsp; '));
-      }
-    });
-    if (fuTextLines.length) {
-      followupText = 'Needs follow-up (open now):\n' + fuTextLines.map(function (l) { return '  ' + l; }).join('\n') + '\n';
-      followupHtml = '<p style="margin:12px 0 0"><b>Needs follow-up (open now):</b><br>' + fuHtmlLines.join('<br>') + '</p>';
-    } else {
-      followupText = 'Needs follow-up (open now): all caught up\n';
-      followupHtml = '<p style="margin:12px 0 0"><b>Needs follow-up (open now):</b> all caught up</p>';
-    }
-  }
-
   var recipients = reportRecipients_();
   if (!recipients || !recipients.trim()) {
     throw new Error('Missing Script Property ' + REPORT_RECIPIENTS_PROPERTY + '. Add one or more comma-separated email addresses.');
@@ -1060,7 +1001,7 @@ function sendMetricsReport_(reportName, includeService) {
     'Volunteers: ' + totals.volunteers + '\n' +
     'Salvations: ' + totals.salvations + '\n' +
     'Baptisms: ' + totals.baptisms + '\n' +
-    'Status: ' + missingText + '\n' + followupText + '\n' + textRows;
+    'Status: ' + missingText + '\n' + textRows;
 
   var htmlRows = rows.map(function(row) {
     var background = row.missing ? ' style="background:#fff1f2"' : '';
@@ -1083,7 +1024,7 @@ function sendMetricsReport_(reportName, includeService) {
       '<b>' + totals.sanctuary + ' sanctuary</b> (' + reportEscape_(sanctuaryComparison) + ') &nbsp;·&nbsp; ' +
       '<b>' + totals.kids + ' kids</b> (' + reportEscape_(kidsComparison) + ')<br>' +
       totals.volunteers + ' volunteers &nbsp;·&nbsp; ' + totals.salvations + ' salvations &nbsp;·&nbsp; ' + totals.baptisms + ' baptisms<br>' +
-      '<span style="color:' + (totals.missing ? '#be123c' : '#047857') + '">' + reportEscape_(missingText) + '</span></div>' + followupHtml +
+      '<span style="color:' + (totals.missing ? '#be123c' : '#047857') + '">' + reportEscape_(missingText) + '</span></div>' +
     '<table style="width:100%;border-collapse:collapse;font-size:14px">' +
       '<thead><tr style="background:#f8fafc"><th style="padding:8px;text-align:left">Campus / service</th><th>Sanctuary</th><th>Kids</th><th>Total</th><th>vs prior week</th><th>Volunteers</th><th>Salvations</th><th>Baptisms</th></tr></thead>' +
       '<tbody>' + htmlRows + '</tbody></table>' +
