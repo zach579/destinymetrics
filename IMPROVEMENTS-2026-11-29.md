@@ -140,3 +140,14 @@ Nov 29, 2026).
   current sync no longer returns). First-time guest sync still pulls all
   three campuses (check-ins/form data, not the Next Steps pull); the
   dashboard filters it by campus.
+- Dec 3, 2026: Zach asked to leave the "Needs follow-up (open now)" block
+  out of the CampusMetrics emails (he saw it in the Dec 3 Wednesday report).
+  Commit 48b76f4 removes the block from sendMetricsReport_ so it is gone
+  from both the Sunday and Thursday reports, and removes the now unused
+  nextStepsOpenCounts_ helper. The dashboard follow-up cards are untouched.
+  This commit sits on top of ae8c00f, so deploying it also brings live the
+  Columbia-only first-time and GT Step 3 change that was still waiting for
+  a paste. Browser paste task browser-task:610552ad-8e9f-546e-9a68-03509d38d757
+  started Dec 3, 2026 ~2:55 PM CT (Phase 1: copy new Code.js, clear editor
+  without saving, stop for Zach's Cmd+V). Deploy NOT live yet until Zach
+  pastes and the agent saves, verifies, and runs syncNextSteps() once.
