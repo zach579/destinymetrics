@@ -71,6 +71,10 @@ const PCO_EVENT_MAP = [
   { eventId: '473277', startsAt: '17:00', day: 3, campus: 'Columbia',    service: 'Youth (Wed)', metric: 'adults' },
   { eventId: '770290', startsAt: '17:30', day: 3, campus: 'Lewisburg',   service: 'Youth (Wed)', metric: 'adults' },
   { eventId: '952544', startsAt: '17:00', day: 3, campus: 'Shelbyville', service: 'Youth (Wed)', metric: 'adults' },
+  // Lewisburg Wednesday kids check-ins (DK | Lewisburg Wednesday Nights).
+  // Shares the Lewisburg Youth (Wed) row; the kids count lands on its kids
+  // column so the Wednesday report shows Lewisburg kids.
+  { eventId: '139450', startsAt: '18:30', day: 3, campus: 'Lewisburg',   service: 'Youth (Wed)', metric: 'kids' },
 ];
 
 // Planning Center Services folder names. Change the values only if the folder
@@ -341,7 +345,9 @@ function syncPCONow_(maps) {
     const count = pcoCheckInCount_(et.id, 'attendee');
     const row = { week: sundayISO_(new Date(et.attributes.starts_at)), service_id: sid };
     row[m.metric || 'kids'] = count;
-    if (m.day === 3) row.volunteers = pcoCheckInCount_(et.id, 'volunteer');
+    // Wednesday kids share the Youth (Wed) row, so only the youth headcount
+    // mapping writes volunteers; the kids event must not overwrite them.
+    if (m.day === 3 && (m.metric || 'kids') === 'adults') row.volunteers = pcoCheckInCount_(et.id, 'volunteer');
     rows.push(row);
   });
 
@@ -423,6 +429,7 @@ function syncPCOYouthHistory_(weekCount, offsetWeeks) {
   var rangeEnd = new Date(newestWeek + 'T00:00:00');
   rangeEnd.setDate(rangeEnd.getDate() + 7);
   var rowByKey = {};
+  var seen = {};   // week|service|metric already written, to skip duplicate event times
 
   maps.forEach(function(m) {
     var sid = services[m.campus + '|' + m.service];
@@ -446,14 +453,18 @@ function syncPCOYouthHistory_(weekCount, offsetWeeks) {
       var starts = new Date(eventTime.attributes.starts_at);
       var week = sundayISO_(starts);
       var key = week + '|' + sid;
-      if (rowByKey[key]) return;
-      var row = {week: week, service_id: sid};
+      // Several mappings can share one row (Lewisburg Wednesday kids share
+      // the Youth (Wed) row), so merge each metric in. Still skip a second
+      // event time for the same mapping and week, as before.
+      var mkey = key + '|' + (m.metric || 'adults');
+      if (seen[mkey]) return;
+      seen[mkey] = true;
+      var row = rowByKey[key] || (rowByKey[key] = {week: week, service_id: sid});
       var count = pcoCheckInCount_(eventTime.id, 'attendee');
       row[m.metric || 'adults'] = count;
-      row.volunteers = pcoCheckInCount_(eventTime.id, 'volunteer');
-      rowByKey[key] = row;
+      if ((m.metric || 'adults') === 'adults') row.volunteers = pcoCheckInCount_(eventTime.id, 'volunteer');
       Logger.log('Youth backfill ' + week + ' ' + m.campus + ': ' +
-        row[m.metric || 'adults'] + ' attendees, ' + row.volunteers + ' volunteers');
+        row[m.metric || 'adults'] + ' ' + (m.metric || 'adults') + ', ' + (row.volunteers || 0) + ' volunteers');
     });
   });
 
